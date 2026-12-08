@@ -138,6 +138,7 @@ app.get('/api/state', async (req, res) => {
     rounds: cfg.rounds,
     currentTurnPlayerId,
     lastAutoRun: cfg.last_auto_run,
+    lastAutoLog: cfg.last_auto_log || null,
     players,
     draftPicks,
     teams,
@@ -627,7 +628,33 @@ app.get('/api/scoreboard', async (req, res) => {
 // that new week (this is what locks in favorite/even/upset for it).
 // Guarded by config.last_auto_run so a container restart near 8am can't
 // make it run twice in the same day.
+// Re-fetches results for any earlier week that still has picks with no stored
+// result (e.g. ESPN refused the request on closing day), so a single bad fetch
+// heals itself instead of leaving those picks pending forever.
+async function retryPendingResults(throughWeek, lines) {
+  const weeks = (await pool.query(
+    `SELECT DISTINCT pp.week FROM player_picks pp
+     WHERE pp.team <> 'FORFEIT' AND pp.week <= $1
+       AND NOT EXISTS (SELECT 1 FROM weekly_results r WHERE r.week = pp.week AND r.team = pp.team)
+     ORDER BY pp.week`, [throughWeek]
+  )).rows.map(r => r.week);
+  for (const w of weeks) {
+    try {
+      const n = await syncWeekResults(w);
+      lines.push(`Retry results week ${w}: wrote ${n} row(s)`);
+    } catch (e) {
+      lines.push(`Retry results week ${w} FAILED: ${String(e.message).slice(0, 300)}`);
+    }
+  }
+}
+
 async function runWeeklyAutomation() {
+  const lines = [];
+  const ranAt = new Date().toLocaleString('en-US', { timeZone: 'America/New_York' });
+  const saveLog = async () => {
+    try { await pool.query('UPDATE config SET last_auto_log=$1 WHERE id=1', [`Run at ${ranAt} ET\n` + lines.join('\n')]); }
+    catch (e) { console.error('Could not save automation log', e); }
+  };
   try {
     const cfg = (await pool.query('SELECT * FROM config WHERE id=1')).rows[0];
     if (cfg.phase !== 'season') {
@@ -671,23 +698,31 @@ async function runWeeklyAutomation() {
       } catch (e) {
         console.error(`Weekly automation: week ${outgoingWeek} isn't finished yet, and syncing its odds also failed`, e);
       }
+      lines.push(`Week ${outgoingWeek} not finished yet (not all games kicked off) — re-synced odds only, week not advanced.`);
       await pool.query('UPDATE config SET last_auto_run = $1 WHERE id=1', [today]);
+      await saveLog();
       return;
     }
 
     try {
       const n = await syncWeekResults(outgoingWeek);
       console.log(`Auto sync-results: wrote ${n} rows for week ${outgoingWeek}`);
+      lines.push(`Results week ${outgoingWeek}: wrote ${n} row(s)`);
     } catch (e) {
       console.error('Auto sync-results failed', e);
+      lines.push(`Results week ${outgoingWeek} FAILED: ${String(e.message).slice(0, 300)}`);
     }
 
     try {
       const { assigned, forfeited, removed } = await processMissedPicksForWeek(outgoingWeek);
       console.log(`Auto process-missed: assigned ${assigned}, forfeited ${forfeited}, removed ${removed} team(s) for week ${outgoingWeek}`);
+      lines.push(`Missed picks week ${outgoingWeek}: assigned 17th ${assigned}, forfeited ${forfeited}, teams removed ${removed}`);
     } catch (e) {
       console.error('Auto process-missed failed', e);
+      lines.push(`Missed picks FAILED: ${String(e.message).slice(0, 300)}`);
     }
+
+    await retryPendingResults(outgoingWeek, lines);
 
     await pool.query('UPDATE config SET current_week = current_week + 1 WHERE id=1');
     const newWeek = outgoingWeek + 1;
@@ -695,21 +730,29 @@ async function runWeeklyAutomation() {
     try {
       const result = await syncWeekOdds(newWeek);
       console.log(`Auto sync-odds: wrote ${result.written} rows for week ${newWeek}`);
+      lines.push(`Odds week ${newWeek}: wrote ${result.written} row(s)`);
     } catch (e) {
       console.error('Auto sync-odds failed', e);
+      lines.push(`Odds week ${newWeek} FAILED: ${String(e.message).slice(0, 300)}`);
     }
 
     try {
       const n = await syncGameHistory(newWeek);
       console.log(`Auto game-history: wrote ${n} rows through week ${newWeek}`);
+      lines.push(`Game history: wrote ${n} row(s)`);
     } catch (e) {
       console.error('Auto game-history failed', e);
+      lines.push(`Game history FAILED: ${String(e.message).slice(0, 300)}`);
     }
 
     await pool.query('UPDATE config SET last_auto_run = $1 WHERE id=1', [today]);
     console.log(`Weekly automation complete: advanced week ${outgoingWeek} -> ${newWeek}`);
+    lines.push(`Advanced week ${outgoingWeek} -> ${newWeek}`);
+    await saveLog();
   } catch (e) {
     console.error('Weekly automation failed', e);
+    lines.push(`Automation crashed: ${String(e.message).slice(0, 300)}`);
+    await saveLog();
   }
 }
 
