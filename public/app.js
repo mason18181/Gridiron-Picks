@@ -929,6 +929,7 @@ async function renderHostAdmin() {
       <h2>Weekly odds &amp; results</h2>
       <p class="muted">Current active week: <b>${state.currentWeek || '—'}</b></p>
       <p class="muted">Spreads sync, results sync, missed-pick handling, and the week advance now run automatically every <b>Tuesday at 8:00am ET</b>${state.lastAutoRun ? ' · last ran ' + state.lastAutoRun : ' · hasn\'t run yet'}. The buttons below are a manual override — use them only if you need to force a re-sync or the automation didn\'t fire.</p>
+      ${state.lastAutoLog ? `<p class="muted" style="margin-top:8px;">Last automatic run:</p><pre style="white-space:pre-wrap;font-size:12px;margin:4px 0 12px;font-family:'JetBrains Mono',monospace;">${String(state.lastAutoLog).replace(/&/g,'&amp;').replace(/</g,'&lt;')}</pre>` : ''}
       <div class="field"><label>Week number</label><input id="week-num" type="number" value="${state.currentWeek || 1}" /></div>
       <div class="row">
         <button class="btn secondary" id="sync-odds-btn">Sync spreads for this week</button>
