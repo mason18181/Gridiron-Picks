@@ -104,6 +104,45 @@ async function syncWeekOdds(week) {
   };
 }
 
+// ESPN's CDN (Akamai) answers a bare, header-less request from a server with
+// "403 Access Denied". Send browser-style headers, and if one ESPN host still
+// refuses, try the others. The thrown error names every attempt so the Host
+// page can show exactly what happened.
+const ESPN_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Accept': 'application/json, text/plain, */*',
+  'Accept-Language': 'en-US,en;q=0.9',
+  'Referer': 'https://www.espn.com/',
+  'Origin': 'https://www.espn.com',
+};
+
+async function fetchEspnScoreboard(week) {
+  const now = new Date();
+  const year = now.getUTCMonth() <= 1 ? now.getUTCFullYear() - 1 : now.getUTCFullYear();
+  const qs = `dates=${year}&seasontype=2&week=${week}`;
+  const attempts = [
+    { name: 'site.api.espn.com', url: `https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?${qs}`, pick: d => d },
+    { name: 'site.web.api.espn.com', url: `https://site.web.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?${qs}`, pick: d => d },
+    { name: 'cdn.espn.com', url: `https://cdn.espn.com/core/nfl/scoreboard?xhr=1&year=${year}&seasontype=2&week=${week}`, pick: d => d && d.content && d.content.sbData },
+  ];
+  const errors = [];
+  for (const a of attempts) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      const res = await fetch(a.url, { headers: ESPN_HEADERS, signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) { errors.push(`${a.name}: HTTP ${res.status}`); continue; }
+      const data = a.pick(await res.json());
+      if (data && Array.isArray(data.events)) return data;
+      errors.push(`${a.name}: unexpected response shape`);
+    } catch (e) {
+      errors.push(`${a.name}: ${e.name === 'AbortError' ? 'timed out' : e.message}`);
+    }
+  }
+  throw new Error(`ESPN scoreboard unreachable for week ${week} — ${errors.join('; ')}`);
+}
+
 // Pulls final scores for a given NFL week from ESPN's public scoreboard.
 // Switched from The Odds API's /scores endpoint, which is hard-capped by
 // the provider at 3 days back (confirmed in their own docs) — by the time
@@ -118,13 +157,7 @@ async function syncWeekResults(week) {
   // still belong to the season that began the previous September.
   const seasonYear = now.getUTCMonth() <= 1 ? now.getUTCFullYear() - 1 : now.getUTCFullYear();
 
-  const url = `https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=${seasonYear}&seasontype=2&week=${week}`;
-  const res = await fetch(url);
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`ESPN scoreboard error ${res.status}: ${text}`);
-  }
-  const data = await res.json();
+  const data = await fetchEspnScoreboard(week);
 
   let written = 0;
   for (const event of data.events || []) {
@@ -168,10 +201,7 @@ async function syncGameHistory(throughWeek) {
 
   let written = 0;
   for (const week of weeks) {
-    const url = `https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=${seasonYear}&seasontype=2&week=${week}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`ESPN scoreboard error ${res.status} (week ${week})`);
-    const data = await res.json();
+    const data = await fetchEspnScoreboard(week);
     for (const event of data.events || []) {
       const competition = event.competitions && event.competitions[0];
       if (!competition) continue;
