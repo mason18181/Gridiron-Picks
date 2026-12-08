@@ -80,6 +80,11 @@ redeploys automatically.
   that player's bank so no one finishes with extra picks available
 - Each roster team (including the 17th) can only be picked once per season
 
+## Weekly automation log
+The Host page shows the outcome of the last Tuesday run (each step, with errors).
+If ESPN refuses a results request, any earlier week that still has picks
+without a stored result is re-fetched on the next run.
+
 ## Notes / limitations
 
 - Odds and results are pulled **only when you click the sync buttons** —
