@@ -44,6 +44,7 @@ async function initSchema() {
     );
     INSERT INTO config (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
     ALTER TABLE config ADD COLUMN IF NOT EXISTS last_auto_run DATE;
+    ALTER TABLE config ADD COLUMN IF NOT EXISTS last_auto_log TEXT;
     ALTER TABLE config ADD COLUMN IF NOT EXISTS draft_paused BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE config ADD COLUMN IF NOT EXISTS draft_kicked_off BOOLEAN NOT NULL DEFAULT false;
 
